@@ -130,7 +130,7 @@ distribute the aggregation step across multiple servers such that no server
 sees any gradient in the clear.
 
 With a Verifiable Distributed Aggregation Function
-{{!VDAF=I-D.draft-irtf-cfrg-vdaf-11}}, this is achieved by having each user
+{{!VDAF=I-D.draft-irtf-cfrg-vdaf-18}}, this is achieved by having each user
 shard their gradient into a number of secret shares, one for each aggregation
 server. Each server aggregates their shares locally, then combines their share
 of the aggregate with the other servers to get the aggregate result.
@@ -567,7 +567,7 @@ Then the Aggregators carry out a multi-party computation to obtain the output
 shares (the secret shares of the encoded Client gradient), and also reject
 Client gradients that have invalid L2-norm. Each Aggregator first needs to
 derive wraparound and verification joint randomness. Similar to Prio3
-preparation {{Section 7.2.2 of !VDAF}}, the Aggregator does not derive every
+verification {{Section 7.2.2 of !VDAF}}, the Aggregator does not derive every
 joint randomness part like the Client does. It only derives the joint
 randomness part from its secret share via the XOF, and applies its part and
 and other Aggregators' parts sent by the Client to the XOF to obtain the joint
@@ -593,24 +593,25 @@ repeating the proof generation (`Flp.prove`) and validation (`Flp.query`)
 multiple times.
 
 The remainder of this section is structured as follows. We will specify the
-exact algorithms for Client sharding {{sharding}}, Aggregator preparation
-{{preparation}} and aggregation {{aggregation}}, and Collector unsharding
+exact algorithms for Client sharding {{sharding}}, Aggregator verification
+{{verification}} and aggregation {{aggregation}}, and Collector unsharding
 {{unsharding}}.
 
-## Sharding
+## Sharding {#sharding}
 
 > TODO Specify the implementation of `Vdaf.shard()`.
 
-## Preparation
+## Verification {#verification}
 
-> TODO Specify the implementations of `Vdaf.prep_init()`,
-> `.prep_shares_to_prep()`, and `.prep_next()`.
+> TODO Specify the implementations of `Vdaf.verify_init()`,
+> `.verifier_shares_to_message()`, and `.verify_next()`.
 
-## Aggregation
+## Aggregation {#aggregation}
 
-> TODO Specify the implementation of `Vdaf.aggregate()`.
+> TODO Specify the implementations of `Vdaf.agg_init()`,
+> `.agg_update()`, and `.merge()`.
 
-## Unsharding
+## Unsharding {#unsharding}
 
 > TODO Specify the implementation of `Vdaf.unshard()`.
 

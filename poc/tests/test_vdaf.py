@@ -26,11 +26,13 @@ class TestDomainSeparationTag(unittest.TestCase):
     def test_length(self):
         """
         Check `Pine.domain_separation_tag` output length: 1 byte for draft
-        version, 4 bytes for algorithm ID, 2 bytes for usage string.
+        version, 1 byte for algorithm class, 4 bytes for algorithm ID, 2 bytes
+        for usage string, followed by the application context.
         """
         pine = Pine64(l2_norm_bound=2**4, dimension=100, num_frac_bits=4,
                       chunk_length=30, chunk_length_norm_equality=10, num_shares=2)
-        self.assertEqual(len(pine.domain_separation_tag(0)), 7)
+        self.assertEqual(len(pine.domain_separation_tag(0, b"")), 8)
+        self.assertEqual(len(pine.domain_separation_tag(0, b"ctx")), 11)
 
 
 class TestShard(unittest.TestCase):
@@ -46,7 +48,7 @@ class TestShard(unittest.TestCase):
         measurement = [0.0] * pine.valid.dimension
         nonce = gen_rand(pine.NONCE_SIZE)
         rand = gen_rand(pine.RAND_SIZE)
-        (public_share, input_shares) = pine.shard(measurement, nonce, rand)
+        (public_share, input_shares) = pine.shard(b"", measurement, nonce, rand)
         self.assertTrue(public_share is not None)
         self.assertTrue(input_shares is not None)
         self.assertEqual(len(input_shares), pine.SHARES)
@@ -68,6 +70,66 @@ class TestShard(unittest.TestCase):
             pine.flp_norm_equality.PROOF_LEN * pine.PROOFS_NORM_EQUALITY +
             pine.flp.PROOF_LEN * pine.PROOFS
         )
+
+
+class TestEncoding(unittest.TestCase):
+
+    def test_roundtrip(self):
+        """Check every message type survives encode -> decode. """
+        ctx = b"some application context"
+        pine = Pine64(l2_norm_bound=encode_float(1.0, 4),
+                      num_frac_bits=4,
+                      dimension=4,
+                      chunk_length=150,
+                      chunk_length_norm_equality=2,
+                      num_shares=2)
+        measurement = [0.0] * pine.valid.dimension
+        measurement[0] = 1.0
+        nonce = gen_rand(pine.NONCE_SIZE)
+        rand = gen_rand(pine.RAND_SIZE)
+        verify_key = gen_rand(pine.VERIFY_KEY_SIZE)
+        (public_share, input_shares) = pine.shard(ctx, measurement, nonce, rand)
+
+        self.assertEqual(
+            pine.decode_public_share(pine.encode_public_share(public_share)),
+            public_share)
+        self.assertEqual(pine.decode_agg_param(pine.encode_agg_param(None)),
+                         None)
+
+        verify_states = []
+        verifier_shares = []
+        for (agg_id, input_share) in enumerate(input_shares):
+            encoded = pine.encode_input_share(input_share)
+            self.assertEqual(pine.decode_input_share(agg_id, encoded),
+                             input_share)
+            (state, share) = pine.verify_init(
+                verify_key, ctx, agg_id, None, nonce, public_share,
+                input_share)
+            verify_states.append(state)
+            verifier_shares.append(share)
+            encoded = pine.encode_verifier_share(share)
+            self.assertEqual(pine.decode_verifier_share(state, encoded), share)
+
+        message = pine.verifier_shares_to_message(ctx, None, verifier_shares)
+        encoded = pine.encode_verifier_message(message)
+        self.assertEqual(
+            pine.decode_verifier_message(verify_states[0], encoded), message)
+
+        out_share = pine.verify_next(ctx, verify_states[0], message)
+        self.assertEqual(
+            pine.decode_out_share(None, pine.encode_out_share(out_share)),
+            out_share)
+        self.assertEqual(
+            pine.decode_agg_share(None, pine.encode_agg_share(out_share)),
+            out_share)
+
+        # Trailing bytes are rejected.
+        with self.assertRaises(ValueError):
+            pine.decode_public_share(pine.encode_public_share(public_share)
+                                     + b"x")
+        with self.assertRaises(ValueError):
+            pine.decode_input_share(1, pine.encode_input_share(
+                input_shares[1]) + b"x")
 
 
 class TestPineVdafEndToEnd(TestVdaf):

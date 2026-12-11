@@ -10,6 +10,8 @@ from vdaf_poc.field import Field, NttField
 from vdaf_poc.flp_bbcggi19 import Mul, ParallelSum, PolyEval, Valid
 from vdaf_poc.xof import Xof
 
+from vdaf_pine_poc.field import decode_from_bit_vec, encode_into_bit_vec
+
 F = TypeVar("F", bound=NttField)
 
 ALPHA = 8.7
@@ -70,7 +72,7 @@ class PineValidBase(
         # squared norm must be in range `[0, sq_norm_bound]`, so this is the
         # number of bits needed to encode `sq_norm_bound`.
         self.num_bits_for_sq_norm = \
-            self.sq_norm_bound.as_unsigned().bit_length()
+            self.sq_norm_bound.int().bit_length()
 
         # Wraparound check bound, equal to the smallest power of 2 larger than
         # or equal to `ceil(alpha * l2_norm_bound) + 1`. Using a power of 2
@@ -87,7 +89,7 @@ class PineValidBase(
         #   in terms of `wr_check_bound` and `num_wr_checks`:
         #   `q >= max(wr_check_bound^2 / 4000, 2600 * wr_check_bound,
         #   2 * num_wr_checks)`.
-        if ((self.field.MODULUS - 2) / self.sq_norm_bound.as_unsigned()
+        if ((self.field.MODULUS - 2) / self.sq_norm_bound.int()
                 <= 3):
             raise ValueError(
                 "The combination of L2-norm bound {} and number of fractional "
@@ -95,8 +97,8 @@ class PineValidBase(
                 "field modulus for {}.".format(
                     l2_norm_bound, num_frac_bits, self.field.__name__))
         if (self.field.MODULUS / num_wr_checks < 2 or
-            self.field.MODULUS / self.wr_check_bound.as_unsigned() < 2600 or
-                self.wr_check_bound.as_unsigned()**2 / self.field.MODULUS > 4000):
+            self.field.MODULUS / self.wr_check_bound.int() < 2600 or
+                self.wr_check_bound.int()**2 / self.field.MODULUS > 4000):
             raise ValueError(
                 "The combination of L2-norm bound {} and number of fractional "
                 "bits {} is too large that wraparound check is infeasible with "
@@ -108,7 +110,7 @@ class PineValidBase(
         # wr_check_bound]`, so this is the number of bits needed to encode `2 *
         # wr_check_bound - 1`.
         self.num_bits_for_wr_check = \
-            (2 * self.wr_check_bound.as_unsigned() - 1).bit_length()
+            (2 * self.wr_check_bound.int() - 1).bit_length()
 
         # Length of the encoded gradient and the L2-norm check.
         self.encoded_gradient_and_norm_len = \
@@ -207,7 +209,7 @@ class PineValidBase(
         return [self.decode_float_from_field(x) for x in output]
 
     def decode_float_from_field(self, field_elem: Field) -> float:
-        decoded = field_elem.as_unsigned()
+        decoded = field_elem.int()
         # If the field is larger than half of the field size, then
         # decoded result should be negative.
         if decoded > math.floor(field_elem.MODULUS / 2):
@@ -249,7 +251,9 @@ class PineValidNormEquality(
                          num_wr_successes)
         self.JOINT_RAND_LEN = 0
         self.GADGET_CALLS = [chunk_count(self.chunk_length, dimension)]
-        self.GADGETS = [ParallelSum(PolyEval([0, 0, 1]), self.chunk_length)]
+        self.GADGETS = [ParallelSum(
+            PolyEval([0, 0, 1], self.GADGET_CALLS[0]), self.chunk_length
+        )]
 
     def eval(self,
              meas: list[F],
@@ -267,7 +271,7 @@ class PineValidNormEquality(
         """Check that the computed squared L2-norm result matches the value
         claimed by the Client. """
         computed_sq_norm = self.parallel_sum(encoded_gradient)
-        sq_norm_v = self.field.decode_from_bit_vector(sq_norm_v_bits)
+        sq_norm_v = decode_from_bit_vec(self.field, sq_norm_v_bits)
         return sq_norm_v - computed_sq_norm
 
     def test_vec_set_type_param(self, test_vec):
@@ -385,8 +389,8 @@ class PineValid(
                               shares_inv: F) -> F:
         """ Check the squared L2-norm is in range (see [ROCT23], Figure 1).
         """
-        sq_norm_v = self.field.decode_from_bit_vector(sq_norm_v_bits)
-        sq_norm_u = self.field.decode_from_bit_vector(sq_norm_u_bits)
+        sq_norm_v = decode_from_bit_vec(self.field, sq_norm_v_bits)
+        sq_norm_u = decode_from_bit_vec(self.field, sq_norm_u_bits)
 
         return sq_norm_v + sq_norm_u - self.sq_norm_bound * shares_inv
 
@@ -419,7 +423,7 @@ class PineValid(
         r_power = self.field(1)
 
         for i in range(self.num_wr_checks):
-            wr_check_v = self.field.decode_from_bit_vector(wr_check_v_bits[i])
+            wr_check_v = decode_from_bit_vec(self.field, wr_check_v_bits[i])
             computed_result = wr_check_v - \
                 (self.wr_check_bound - self.field(1)) * shares_inv
 
@@ -458,12 +462,12 @@ class PineValid(
         (_, sq_norm_v, sq_norm_u) = range_check(
             sq_norm, self.field(0), self.sq_norm_bound,
         )
-        return self.field.encode_into_bit_vector(
-                sq_norm_v.as_unsigned(),
+        return encode_into_bit_vec(
+                self.field, sq_norm_v.int(),
                 self.num_bits_for_sq_norm,
             ) + \
-            self.field.encode_into_bit_vector(
-                sq_norm_u.as_unsigned(),
+            encode_into_bit_vec(
+                self.field, sq_norm_u.int(),
                 self.num_bits_for_sq_norm,
             )
 
@@ -559,8 +563,8 @@ class PineValid(
                 wr_check_g = self.field(0)
 
             # Send the bits of wraparound check result, and the success bit.
-            wr_check_bits += self.field.encode_into_bit_vector(
-                wr_check_v.as_unsigned(), self.num_bits_for_wr_check,
+            wr_check_bits += encode_into_bit_vec(
+                self.field, wr_check_v.int(), self.num_bits_for_wr_check,
             )
             wr_check_bits.append(wr_check_g)
 
@@ -608,7 +612,7 @@ def range_check(dot_prod: F,
     v = dot_prod - lower_bound
     u = upper_bound - dot_prod
     is_in_range = \
-        v.as_unsigned() <= (upper_bound - lower_bound).as_unsigned()
+        v.int() <= (upper_bound - lower_bound).int()
     return (is_in_range, v, u)
 
 

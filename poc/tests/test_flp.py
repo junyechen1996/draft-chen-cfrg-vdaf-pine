@@ -16,7 +16,7 @@ from vdaf_pine_poc.flp_pine import (ALPHA, NUM_WR_CHECKS, NUM_WR_SUCCESSES,
 class TestEncoding(unittest.TestCase):
 
     def test_roundtrip_f64(self):
-        valid = PineValid(Field128, 1.0, 15, 2, 1)
+        valid = PineValid(Field128, encode_float(1.0, 15), 15, 2, 1)
         test_cases = [
             {
                 "input": -100.0,
@@ -65,7 +65,7 @@ class TestEncoding(unittest.TestCase):
                 # Negative values are represented with the upper half of the
                 # field bits.
                 self.assertTrue(
-                    encoded.as_unsigned() > math.floor(valid.field.MODULUS / 2))
+                    encoded.int() > math.floor(valid.field.MODULUS / 2))
             decoded = valid.decode_float_from_field(encoded)
             self.assertEqual(decoded, t["expected_result"])
 
