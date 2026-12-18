@@ -1,8 +1,10 @@
+import random
 import unittest
 
 from vdaf_poc.field import NttField
 
-from field import Field32, Field40
+from vdaf_pine_poc.field import (Field32, Field40, decode_from_bit_vec,
+                                 encode_into_bit_vec)
 
 
 # This is copied from
@@ -11,26 +13,26 @@ from field import Field32, Field40
 class TestFields(unittest.TestCase):
     def run_ntt_field_test(self, cls: type[NttField]) -> None:
         # Test constructing a field element from an integer.
-        self.assertTrue(cls(1337) == cls(cls.gf(1337)))
+        self.assertTrue(cls(1337) == cls(1337))
 
         # Test generating a zero-vector.
         vec = cls.zeros(23)
         self.assertTrue(len(vec) == 23)
         for x in vec:
-            self.assertTrue(x == cls(cls.gf.zero()))
+            self.assertTrue(x == cls(0))
 
         # Test generating a random vector.
         vec = cls.rand_vec(23)
         self.assertTrue(len(vec) == 23)
 
         # Test arithmetic.
-        x = cls(cls.gf.random_element())
-        y = cls(cls.gf.random_element())
-        self.assertTrue(x + y == cls(x.val + y.val))
-        self.assertTrue(x - y == cls(x.val - y.val))
-        self.assertTrue(-x == cls(-x.val))
-        self.assertTrue(x * y == cls(x.val * y.val))
-        self.assertTrue(x.inv() == cls(x.val**-1))
+        x = cls(random.randrange(0, cls.MODULUS))
+        y = cls(random.randrange(0, cls.MODULUS))
+        self.assertTrue(x + y == cls((x.val + y.val) % cls.MODULUS))
+        self.assertTrue(x - y == cls((x.val - y.val) % cls.MODULUS))
+        self.assertTrue(-x == cls((-x.val) % cls.MODULUS))
+        self.assertTrue(x * y == cls((x.val * y.val) % cls.MODULUS))
+        self.assertTrue(x.inv() * x == cls(1))
 
         # Test serialization.
         want = cls.rand_vec(10)
@@ -41,9 +43,9 @@ class TestFields(unittest.TestCase):
         vals = [i for i in range(15)]
         bits = 4
         for val in vals:
-            encoded = cls.encode_into_bit_vector(val, bits)
-            self.assertTrue(cls.decode_from_bit_vector(
-                encoded).as_unsigned() == val)
+            encoded = encode_into_bit_vec(cls, val, bits)
+            self.assertTrue(decode_from_bit_vec(
+                cls, encoded).int() == val)
 
         # Test generator.
         self.assertTrue(cls.gen() ** cls.GEN_ORDER == cls(1))

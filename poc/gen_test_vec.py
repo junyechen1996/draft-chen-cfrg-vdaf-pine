@@ -2,11 +2,13 @@ import os
 
 from vdaf_poc.test_utils import gen_test_vec_for_vdaf
 
-from flp_pine import NUM_WR_CHECKS, NUM_WR_SUCCESSES, encode_float
-from vdaf_pine import (Pine32HmacSha256Aes128, Pine40HmacSha256Aes128, Pine64,
-                       Pine64HmacSha256Aes128, Pine128)
+from vdaf_pine_poc.flp_pine import NUM_WR_CHECKS, NUM_WR_SUCCESSES, encode_float
+from vdaf_pine_poc.vdaf_pine import (Pine32HmacSha256Aes128, Pine40HmacSha256Aes128,
+                                     Pine64, Pine64HmacSha256Aes128, Pine128)
 
-VERSION = int(open('VERSION').read())
+dir_name = os.path.dirname(os.path.abspath(__file__))
+VERSION = int(open(os.path.join(dir_name, 'vdaf_pine_poc/VERSION')).read())
+CTX = b'some application context'
 TEST_VECTOR_PATH = os.environ.get('TEST_VECTOR_PATH',
                                   'test_vec/{:02}'.format(VERSION))
 
@@ -45,6 +47,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine64,
             None,
+            CTX,
             measurements,
             i,
         )
@@ -63,6 +66,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine128,
             None,
+            CTX,
             measurements,
             i,
         )
@@ -81,6 +85,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine32_hmac_sha256_aes128,
             None,
+            CTX,
             measurements,
             2 * i,
         )
@@ -101,6 +106,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine32_custom,
             None,
+            CTX,
             measurements,
             2 * i + 1,
         )
@@ -119,6 +125,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine40_hmac_sha256_aes128,
             None,
+            CTX,
             measurements,
             2 * i,
         )
@@ -139,6 +146,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine40_custom,
             None,
+            CTX,
             measurements,
             2 * i + 1,
         )
@@ -157,6 +165,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine64_hmac_sha256_aes128,
             None,
+            CTX,
             measurements,
             2 * i,
         )
@@ -177,6 +186,7 @@ if __name__ == '__main__':
             TEST_VECTOR_PATH,
             pine64_custom,
             None,
+            CTX,
             measurements,
             2 * i + 1,
         )

@@ -1,10 +1,8 @@
 """PINE VDAF. """
 
-import os
 from typing import Generic, TypeAlias, TypeVar, Union, cast
 
-from vdaf_poc.common import (byte, concat, front, to_be_bytes, vec_add,
-                             vec_sub, zeros)
+from vdaf_poc.common import byte, concat, front, vec_add, vec_sub, zeros
 from vdaf_poc.field import Field64, Field128, NttField
 from vdaf_poc.flp_bbcggi19 import FlpBBCGGI19
 from vdaf_poc.vdaf import Vdaf
@@ -14,10 +12,10 @@ from vdaf_poc.vdaf_prio3 import (USAGE_JOINT_RAND_PART, USAGE_JOINT_RAND_SEED,
                                  USAGE_QUERY_RANDOMNESS)
 from vdaf_poc.xof import Xof, XofTurboShake128
 
-from field import Field32, Field40
-from flp_pine import (ALPHA, NUM_WR_CHECKS, NUM_WR_SUCCESSES, PineValid,
-                      construct_circuits)
-from xof_hmac_sha256_aes128 import XofHmacSha256Aes128
+from vdaf_pine_poc.field import Field32, Field40
+from vdaf_pine_poc.flp_pine import (ALPHA, NUM_WR_CHECKS, NUM_WR_SUCCESSES,
+                                    PineValid, construct_circuits)
+from vdaf_pine_poc.xof_hmac_sha256_aes128 import XofHmacSha256Aes128
 
 F = TypeVar("F", bound=NttField)
 X = TypeVar("X", bound=Xof)
@@ -30,13 +28,6 @@ USAGE_WR_JOINT_RANDOMNESS = 8
 USAGE_WR_JOINT_RAND_SEED = 9
 # Used to derive each wraparound joint randomness seed part.
 USAGE_WR_JOINT_RAND_PART = 10
-
-# PINE draft version.
-dir_name = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(dir_name, "VERSION")) as f:
-    VERSION = int(f.read())
-    # Sanity check it can be represented with one byte.
-    assert VERSION >= 0 and VERSION <= 255
 
 PinePublicShare: TypeAlias = tuple[
     list[bytes],  # wr joint randomness parts
@@ -56,12 +47,12 @@ PineInputShare: TypeAlias = Union[
         bytes,  # vf joint randomness blind
     ],
 ]
-PinePrepState: TypeAlias = tuple[
+PineVerifyState: TypeAlias = tuple[
     list[F],  # output share
     bytes,  # corrected wr joint randomness seed
     bytes,  # corrected vf joint randomness seed
 ]
-PinePrepShare: TypeAlias = tuple[
+PineVerifierShare: TypeAlias = tuple[
     list[F],  # verifier share
     bytes,  # wr joint randomness part
     bytes,  # vf joint randomness part
@@ -78,9 +69,9 @@ class Pine(
             list[F],  # OutShare
             list[F],  # AggShare
             list[float],  # AggResult
-            PinePrepState[F],  # PrepState
-            PinePrepShare[F],  # PrepShare
-            bytes,  # PrepMessage, joint randomness seed check
+            PineVerifyState[F],  # VerifyState
+            PineVerifierShare[F],  # VerifierShare
+            tuple[bytes, bytes],  # VerifierMessage, joint randomness seeds check
         ]):
     """The Pine VDAF."""
     test_vec_name = "Pine"
@@ -148,6 +139,7 @@ class Pine(
         self.SHARES = num_shares
 
     def shard(self,
+              ctx: bytes,
               measurement: list[float],
               nonce: bytes,
               rand: bytes
@@ -199,7 +191,7 @@ class Pine(
 
         # Compute wraparound joint randomness parts.
         (_, k_wr_joint_rand_parts) = self.leader_meas_share_and_joint_rand_parts(
-            meas,
+            ctx, meas,
             k_helper_wr_joint_rand_blinds,
             k_helper_meas_shares,
             k_leader_wr_joint_rand_blind,
@@ -209,7 +201,7 @@ class Pine(
         # Initialize the `Xof` for wraparound joint randomness, with the seed
         # computed from the parts.
         wr_joint_rand_xof = self.wr_joint_rand_xof(
-            self.joint_rand_seed(k_wr_joint_rand_parts,
+            ctx, self.joint_rand_seed(ctx, k_wr_joint_rand_parts,
                                  USAGE_WR_JOINT_RAND_SEED)
         )
 
@@ -229,7 +221,7 @@ class Pine(
         # parts.
         (leader_meas_share, k_vf_joint_rand_parts) = \
             self.leader_meas_share_and_joint_rand_parts(
-                meas,
+                ctx, meas,
                 k_helper_vf_joint_rand_blinds,
                 k_helper_meas_shares,
                 k_leader_vf_joint_rand_blind,
@@ -237,13 +229,13 @@ class Pine(
                 USAGE_JOINT_RAND_PART
         )
         # Compute verification joint randomness field elements.
-        vf_joint_rands = self.vf_joint_rands(self.joint_rand_seed(
-            k_vf_joint_rand_parts, USAGE_JOINT_RAND_SEED,
+        vf_joint_rands = self.vf_joint_rands(ctx, self.joint_rand_seed(
+            ctx, k_vf_joint_rand_parts, USAGE_JOINT_RAND_SEED,
         ))
 
         # Generate the proof and shard it into proof shares.
         meas += wr_check_results
-        prove_rands = self.prove_rands(k_prove)
+        prove_rands = self.prove_rands(ctx, k_prove)
         leader_proofs_share = []
 
         # Proofs for norm equality check.
@@ -267,7 +259,7 @@ class Pine(
         for j in range(self.SHARES - 1):
             leader_proofs_share = vec_sub(
                 leader_proofs_share,
-                self.helper_proofs_share(j + 1, k_helper_proofs_shares[j]),
+                self.helper_proofs_share(ctx, j + 1, k_helper_proofs_shares[j]),
             )
 
         # Each Aggregator's input share contains:
@@ -302,8 +294,9 @@ class Pine(
         """
         return len(previous_agg_params) == 0
 
-    def prep_init(self,
+    def verify_init(self,
                   verify_key: bytes,
+                  ctx: bytes,
                   agg_id: int,
                   _agg_param: None,
                   nonce: bytes,
@@ -315,7 +308,7 @@ class Pine(
             proofs_share,
             k_wr_joint_rand_blind,
             k_vf_joint_rand_blind
-        ) = self.expand_input_share(agg_id, input_share)
+        ) = self.expand_input_share(ctx, agg_id, input_share)
         out_share = self.flp.truncate(meas_share)
 
         # Compute this Aggregator's wraparound joint randomness part and seed.
@@ -323,7 +316,7 @@ class Pine(
         # expand into the wraparound joint randomness field elements.
         (k_wr_joint_rand_part, k_corrected_wr_joint_rand_seed) = \
             self.joint_rand_part_and_seed_for_aggregator(
-                agg_id,
+                ctx, agg_id,
                 k_wr_joint_rand_blind,
                 meas_share[:self.valid.encoded_gradient_and_norm_len],
                 nonce,
@@ -334,7 +327,7 @@ class Pine(
         # Now initialize the wraparound joint randomness XOF, in order to
         # compute the dot products in wraparound checks.
         wr_joint_rand_xof = \
-            self.wr_joint_rand_xof(k_corrected_wr_joint_rand_seed)
+            self.wr_joint_rand_xof(ctx, k_corrected_wr_joint_rand_seed)
         wr_check_results = self.valid.run_wr_checks(
             meas_share[:self.valid.dimension], wr_joint_rand_xof
         )
@@ -342,7 +335,7 @@ class Pine(
         # Compute this Aggregator's verification joint randomness part and seed.
         (k_vf_joint_rand_part, k_corrected_vf_joint_rand_seed) = \
             self.joint_rand_part_and_seed_for_aggregator(
-                agg_id,
+                ctx, agg_id,
                 k_vf_joint_rand_blind,
                 meas_share,
                 nonce,
@@ -350,13 +343,13 @@ class Pine(
                 USAGE_JOINT_RAND_PART,
                 USAGE_JOINT_RAND_SEED,
         )
-        vf_joint_rands = self.vf_joint_rands(k_corrected_vf_joint_rand_seed)
+        vf_joint_rands = self.vf_joint_rands(ctx, k_corrected_vf_joint_rand_seed)
 
         # Query the measurement and proof share.
         # `PineValid.eval()` expects the wraparound check results (i.e., the dot
         # products) to be appended at the end of Client's encoded measurement.
         flp_meas_share = meas_share + wr_check_results
-        query_rands = self.query_rands(verify_key, nonce)
+        query_rands = self.query_rands(ctx, verify_key, nonce)
         verifiers_share = []
         # Query the proofs for norm equality check.
         for _ in range(self.PROOFS_NORM_EQUALITY):
@@ -388,13 +381,13 @@ class Pine(
         assert len(query_rands) == 0
 
         return (
-            # Prepare state:
+            # Verify state:
             (
                 out_share,
                 k_corrected_wr_joint_rand_seed,
                 k_corrected_vf_joint_rand_seed
             ),
-            # Prepare share that is exchanged with other Aggregators:
+            # Verifier share that is exchanged with other Aggregators:
             (
                 verifiers_share,
                 k_wr_joint_rand_part,
@@ -402,8 +395,12 @@ class Pine(
             )
         )
 
-    def prep_shares_to_prep(self, _agg_param: None,
-                            prep_shares: list[PinePrepShare[F]]):
+    def verifier_shares_to_message(
+            self,
+            ctx: bytes,
+            _agg_param: None,
+            verifier_shares: list[PineVerifierShare[F]]
+    ) -> tuple[bytes, bytes]:
         # Unshard the verifier shares into the verifier message.
         verifiers = self.flp.field.zeros(
             self.flp_norm_equality.VERIFIER_LEN * self.PROOFS_NORM_EQUALITY +
@@ -412,7 +409,7 @@ class Pine(
         k_vf_joint_rand_parts = []
         for (verifiers_share,
              k_wr_joint_rand_part,
-             k_vf_joint_rand_part) in prep_shares:
+             k_vf_joint_rand_part) in verifier_shares:
             verifiers = vec_add(verifiers, verifiers_share)
             k_wr_joint_rand_parts.append(k_wr_joint_rand_part)
             k_vf_joint_rand_parts.append(k_vf_joint_rand_part)
@@ -438,21 +435,24 @@ class Pine(
         # into the true joint randomness seeds, which are checked by all
         # Aggregators.
         k_wr_joint_rand_seed = self.joint_rand_seed(
-            k_wr_joint_rand_parts, USAGE_WR_JOINT_RAND_SEED,
+            ctx, k_wr_joint_rand_parts, USAGE_WR_JOINT_RAND_SEED,
         )
         k_vf_joint_rand_seed = self.joint_rand_seed(
-            k_vf_joint_rand_parts, USAGE_JOINT_RAND_SEED,
+            ctx, k_vf_joint_rand_parts, USAGE_JOINT_RAND_SEED,
         )
         return (k_wr_joint_rand_seed, k_vf_joint_rand_seed)
 
-    def prep_next(self, prep_state: PinePrepState[F], prep_msg: bytes):
+    def verify_next(self,
+                    ctx: bytes,
+                    verify_state: PineVerifyState[F],
+                    verifier_message: tuple[bytes, bytes]):
         # Joint randomness seeds sent by the Leader.
-        (k_wr_joint_rand_seed, k_vf_joint_rand_seed) = prep_msg
+        (k_wr_joint_rand_seed, k_vf_joint_rand_seed) = verifier_message
         (
             out_share,
             k_corrected_wr_joint_rand_seed,
             k_corrected_vf_joint_rand_seed
-        ) = prep_state
+        ) = verify_state
 
         # Make sure the seeds from the Leader are consistent with what the
         # current Aggregator sees.
@@ -462,11 +462,16 @@ class Pine(
                              "the seed seen by the current Aggregator.")
         return out_share
 
-    def aggregate(self, _agg_param, out_shares):
-        agg_share = self.flp.field.zeros(
-            self.flp.OUTPUT_LEN)
-        for out_share in out_shares:
-            agg_share = vec_add(agg_share, out_share)
+    def agg_init(self, _agg_param):
+        return self.flp.field.zeros(self.flp.OUTPUT_LEN)
+
+    def agg_update(self, _agg_param, agg_share, out_share):
+        return vec_add(agg_share, out_share)
+
+    def merge(self, _agg_param, agg_shares):
+        agg_share = self.flp.field.zeros(self.flp.OUTPUT_LEN)
+        for share in agg_shares:
+            agg_share = vec_add(agg_share, share)
         return agg_share
 
     def unshard(self, _agg_param, agg_shares, num_measurements):
@@ -476,16 +481,17 @@ class Pine(
             agg = vec_add(agg, agg_share)
         return self.flp.decode(agg, num_measurements)
 
-    def domain_separation_tag(self, usage):
-        return concat([
-            to_be_bytes(VERSION, 1),
-            to_be_bytes(self.ID, 4),
-            to_be_bytes(usage, 2),
-        ])
+    def encode_agg_param(self, _agg_param: None) -> bytes:
+        return b""
+
+    def decode_agg_param(self, encoded: bytes) -> None:
+        if encoded != b"":
+            raise ValueError("invalid encoded aggregation parameter")
 
     # Helper functions:
 
     def helper_meas_share(self,
+                          ctx: bytes,
                           agg_id: int,
                           k_share: bytes,
                           meas_len: int) -> list[F]:
@@ -496,12 +502,13 @@ class Pine(
         return self.xof.expand_into_vec(
             self.flp.field,
             k_share,
-            self.domain_separation_tag(USAGE_MEAS_SHARE),
+            self.domain_separation_tag(USAGE_MEAS_SHARE, ctx),
             byte(agg_id),
             meas_len,
         )
 
     def helper_proofs_share(self,
+                            ctx: bytes,
                             agg_id: int,
                             k_share: bytes) -> list[F]:
         """
@@ -511,7 +518,7 @@ class Pine(
         return self.xof.expand_into_vec(
             self.flp.field,
             k_share,
-            self.domain_separation_tag(USAGE_PROOF_SHARE),
+            self.domain_separation_tag(USAGE_PROOF_SHARE, ctx),
             byte(self.PROOFS_NORM_EQUALITY) + byte(self.PROOFS) + byte(agg_id),
             self.flp_norm_equality.PROOF_LEN * self.PROOFS_NORM_EQUALITY +
             self.flp.PROOF_LEN * self.PROOFS
@@ -519,6 +526,7 @@ class Pine(
 
     def expand_input_share(
         self,
+        ctx: bytes,
         agg_id: int,
         input_share: PineInputShare[F],
     ) -> tuple[list[F], list[F], bytes, bytes]:
@@ -531,26 +539,27 @@ class Pine(
                 k_vf_joint_rand_blind,
             ) = input_share
             return (
-                self.helper_meas_share(agg_id, cast(
+                self.helper_meas_share(ctx, agg_id, cast(
                     bytes, k_meas_share), self.MEAS_LEN),
-                self.helper_proofs_share(agg_id, cast(bytes, k_proofs_share)),
+                self.helper_proofs_share(ctx, agg_id, cast(bytes, k_proofs_share)),
                 k_wr_joint_rand_blind,
                 k_vf_joint_rand_blind,
             )
         return cast(tuple[list[F], list[F], bytes, bytes], input_share)
 
-    def prove_rands(self, k_prove: bytes) -> list[F]:
+    def prove_rands(self, ctx: bytes, k_prove: bytes) -> list[F]:
         """Generate the prover randomness based on the seed blind `k_prove`."""
         return self.xof.expand_into_vec(
             self.flp.field,
             k_prove,
-            self.domain_separation_tag(USAGE_PROVE_RANDOMNESS),
+            self.domain_separation_tag(USAGE_PROVE_RANDOMNESS, ctx),
             byte(self.PROOFS_NORM_EQUALITY) + byte(self.PROOFS),
             self.flp_norm_equality.PROVE_RAND_LEN * self.PROOFS_NORM_EQUALITY +
             self.flp.PROVE_RAND_LEN * self.PROOFS
         )
 
     def query_rands(self,
+                    ctx: bytes,
                     verify_key: bytes,
                     nonce: bytes) -> list[F]:
         """
@@ -559,13 +568,14 @@ class Pine(
         return self.xof.expand_into_vec(
             self.flp.field,
             verify_key,
-            self.domain_separation_tag(USAGE_QUERY_RANDOMNESS),
+            self.domain_separation_tag(USAGE_QUERY_RANDOMNESS, ctx),
             byte(self.PROOFS_NORM_EQUALITY) + byte(self.PROOFS) + nonce,
             self.flp_norm_equality.QUERY_RAND_LEN * self.PROOFS_NORM_EQUALITY +
             self.flp.QUERY_RAND_LEN * self.PROOFS
         )
 
     def joint_rand_part(self,
+                        ctx: bytes,
                         agg_id: int,
                         k_blind: bytes,
                         meas_share: list[F],
@@ -574,12 +584,13 @@ class Pine(
         """Derive joint randomness part for an Aggregator. """
         return self.xof.derive_seed(
             k_blind,
-            self.domain_separation_tag(usage),
+            self.domain_separation_tag(usage, ctx),
             byte(agg_id) + nonce + self.flp.field.encode_vec(meas_share),
         )
 
     def leader_meas_share_and_joint_rand_parts(
         self,
+        ctx: bytes,
         encoded_measurement: list[F],
         k_helper_joint_rand_blinds: list[bytes],
         k_helper_meas_shares: list[bytes],
@@ -598,19 +609,20 @@ class Pine(
         k_joint_rand_parts = []
         for j in range(self.SHARES - 1):
             helper_meas_share = self.helper_meas_share(
-                j + 1, k_helper_meas_shares[j], len(encoded_measurement)
+                ctx, j + 1, k_helper_meas_shares[j], len(encoded_measurement)
             )
             leader_meas_share = vec_sub(leader_meas_share, helper_meas_share)
             k_joint_rand_parts.append(self.joint_rand_part(
-                j + 1, k_helper_joint_rand_blinds[j], helper_meas_share, nonce,
+                ctx, j + 1, k_helper_joint_rand_blinds[j], helper_meas_share, nonce,
                 part_usage
             ))
         k_joint_rand_parts.insert(0, self.joint_rand_part(
-            0, k_leader_joint_rand_blind, leader_meas_share, nonce, part_usage
+            ctx, 0, k_leader_joint_rand_blind, leader_meas_share, nonce, part_usage
         ))
         return (leader_meas_share, k_joint_rand_parts)
 
     def joint_rand_seed(self,
+                        ctx: bytes,
                         k_joint_rand_parts: list[bytes],
                         usage: int) -> bytes:
         """
@@ -618,12 +630,13 @@ class Pine(
         """
         return self.xof.derive_seed(
             zeros(self.xof.SEED_SIZE),
-            self.domain_separation_tag(usage),
+            self.domain_separation_tag(usage, ctx),
             concat(k_joint_rand_parts),
         )
 
     def joint_rand_part_and_seed_for_aggregator(
         self,
+        ctx: bytes,
         agg_id: int,
         k_joint_rand_blind: bytes,
         meas_share: list[F],
@@ -643,23 +656,24 @@ class Pine(
         Client, the Aggregator computes the joint randomness seed.
         """
         k_joint_rand_part = self.joint_rand_part(
-            agg_id, k_joint_rand_blind, meas_share, nonce, joint_rand_part_usage
+            ctx, agg_id, k_joint_rand_blind, meas_share, nonce, joint_rand_part_usage
         )
         k_joint_rand_parts[agg_id] = k_joint_rand_part
         k_corrected_joint_rand_seed = self.joint_rand_seed(
-            k_joint_rand_parts, joint_rand_seed_usage
+            ctx, k_joint_rand_parts, joint_rand_seed_usage
         )
         return (k_joint_rand_part, k_corrected_joint_rand_seed)
 
-    def wr_joint_rand_xof(self, k_wr_joint_rand_seed: bytes) -> X:
+    def wr_joint_rand_xof(self, ctx: bytes, k_wr_joint_rand_seed: bytes) -> X:
         """Initialize the XOF to sample wraparound joint randomness. """
         return self.xof(
             k_wr_joint_rand_seed,
-            self.domain_separation_tag(USAGE_WR_JOINT_RANDOMNESS),
+            self.domain_separation_tag(USAGE_WR_JOINT_RANDOMNESS, ctx),
             b'',
         )
 
     def vf_joint_rands(self,
+                       ctx: bytes,
                        k_joint_rand_seed: bytes) -> list[F]:
         """
         Derive the verification joint randomness based on the initial seed.
@@ -667,7 +681,7 @@ class Pine(
         return self.xof.expand_into_vec(
             self.flp.field,
             k_joint_rand_seed,
-            self.domain_separation_tag(USAGE_JOINT_RANDOMNESS),
+            self.domain_separation_tag(USAGE_JOINT_RANDOMNESS, ctx),
             byte(self.PROOFS),
             self.flp.JOINT_RAND_LEN * self.PROOFS
         )
@@ -682,7 +696,9 @@ class Pine(
         test_vec["proofs_norm_equality"] = self.PROOFS_NORM_EQUALITY
         return params + ["proofs", "proofs_norm_equality"]
 
-    def test_vec_encode_input_share(self, input_share):
+    # Encoding and decoding of messages:
+
+    def encode_input_share(self, input_share: PineInputShare[F]) -> bytes:
         (
             meas_share,
             proofs_share,
@@ -690,31 +706,134 @@ class Pine(
             k_vf_joint_rand_blind
         ) = input_share
         encoded = bytes()
-
-        if type(meas_share) == list and type(proofs_share) == list:  # leader
+        if isinstance(meas_share, list) and isinstance(proofs_share, list):
+            # Leader.
             encoded += self.flp.field.encode_vec(meas_share)
             encoded += self.flp.field.encode_vec(proofs_share)
-        elif type(meas_share) == bytes and type(proofs_share) == bytes:  # helper
+        elif isinstance(meas_share, bytes) and isinstance(proofs_share, bytes):
+            # Helper.
             encoded += meas_share
             encoded += proofs_share
+        else:
+            raise ValueError("malformed input share")
         return encoded + k_wr_joint_rand_blind + k_vf_joint_rand_blind
 
-    def test_vec_encode_public_share(self, public_share):
+    def decode_input_share(self,
+                           agg_id: int,
+                           encoded: bytes) -> PineInputShare[F]:
+        input_share: PineInputShare[F]
+        if agg_id == 0:
+            meas_bytes, encoded = front(
+                self.flp.field.ENCODED_SIZE * self.MEAS_LEN, encoded)
+            proofs_bytes, encoded = front(
+                self.flp.field.ENCODED_SIZE * self.proofs_share_len(), encoded)
+            meas_share = self.flp.field.decode_vec(meas_bytes)
+            proofs_share = self.flp.field.decode_vec(proofs_bytes)
+            k_wr_joint_rand_blind, encoded = front(
+                self.xof.SEED_SIZE, encoded)
+            k_vf_joint_rand_blind, encoded = front(
+                self.xof.SEED_SIZE, encoded)
+            input_share = (
+                meas_share,
+                proofs_share,
+                k_wr_joint_rand_blind,
+                k_vf_joint_rand_blind,
+            )
+        else:
+            seeds = []
+            for _ in range(4):
+                seed, encoded = front(self.xof.SEED_SIZE, encoded)
+                seeds.append(seed)
+            [
+                k_meas_share,
+                k_proofs_share,
+                k_wr_joint_rand_blind,
+                k_vf_joint_rand_blind,
+            ] = seeds
+            input_share = (
+                k_meas_share,
+                k_proofs_share,
+                k_wr_joint_rand_blind,
+                k_vf_joint_rand_blind,
+            )
+        if len(encoded) != 0:
+            raise ValueError("input share is too long")
+        return input_share
+
+    def encode_public_share(self, public_share: PinePublicShare) -> bytes:
         (k_wr_joint_rand_parts, k_vf_joint_rand_parts) = public_share
         return concat(k_wr_joint_rand_parts) + concat(k_vf_joint_rand_parts)
 
-    def test_vec_encode_agg_share(self, agg_share):
+    def decode_public_share(self, encoded: bytes) -> PinePublicShare:
+        k_wr_joint_rand_parts = []
+        for _ in range(self.SHARES):
+            part, encoded = front(self.xof.SEED_SIZE, encoded)
+            k_wr_joint_rand_parts.append(part)
+        k_vf_joint_rand_parts = []
+        for _ in range(self.SHARES):
+            part, encoded = front(self.xof.SEED_SIZE, encoded)
+            k_vf_joint_rand_parts.append(part)
+        if len(encoded) != 0:
+            raise ValueError("public share is too long")
+        return (k_wr_joint_rand_parts, k_vf_joint_rand_parts)
+
+    def encode_agg_share(self, agg_share: list[F]) -> bytes:
         return self.flp.field.encode_vec(agg_share)
 
-    def test_vec_encode_prep_share(self, prep_share):
-        (verifier_share, k_wr_joint_rand_part, k_vf_joint_rand_part) = \
-            prep_share
-        return self.flp.field.encode_vec(verifier_share) + \
+    def decode_agg_share(self, _agg_param: None, encoded: bytes) -> list[F]:
+        return self.flp.field.decode_vec(encoded)
+
+    def encode_verifier_share(self,
+                              verifier_share: PineVerifierShare[F]) -> bytes:
+        (verifiers_share, k_wr_joint_rand_part, k_vf_joint_rand_part) = \
+            verifier_share
+        assert len(verifiers_share) == self.verifiers_len()
+        return self.flp.field.encode_vec(verifiers_share) + \
             k_wr_joint_rand_part + k_vf_joint_rand_part
 
-    def test_vec_encode_prep_msg(self, prep_message):
-        (k_wr_joint_rand_seed, k_vf_joint_rand_seed) = prep_message
+    def decode_verifier_share(
+            self,
+            _verify_state: PineVerifyState[F],
+            encoded: bytes) -> PineVerifierShare[F]:
+        verifiers_bytes, encoded = front(
+            self.flp.field.ENCODED_SIZE * self.verifiers_len(), encoded)
+        verifiers_share = self.flp.field.decode_vec(verifiers_bytes)
+        k_wr_joint_rand_part, encoded = front(self.xof.SEED_SIZE, encoded)
+        k_vf_joint_rand_part, encoded = front(self.xof.SEED_SIZE, encoded)
+        if len(encoded) != 0:
+            raise ValueError("verifier share is too long")
+        return (verifiers_share, k_wr_joint_rand_part, k_vf_joint_rand_part)
+
+    def encode_verifier_message(
+            self, verifier_message: tuple[bytes, bytes]) -> bytes:
+        (k_wr_joint_rand_seed, k_vf_joint_rand_seed) = verifier_message
         return k_wr_joint_rand_seed + k_vf_joint_rand_seed
+
+    def decode_verifier_message(
+            self,
+            _verify_state: PineVerifyState[F],
+            encoded: bytes) -> tuple[bytes, bytes]:
+        k_wr_joint_rand_seed, encoded = front(self.xof.SEED_SIZE, encoded)
+        k_vf_joint_rand_seed, encoded = front(self.xof.SEED_SIZE, encoded)
+        if len(encoded) != 0:
+            raise ValueError("verifier message is too long")
+        return (k_wr_joint_rand_seed, k_vf_joint_rand_seed)
+
+    def encode_out_share(self, out_share: list[F]) -> bytes:
+        return self.flp.field.encode_vec(out_share)
+
+    def decode_out_share(self, _agg_param: None, encoded: bytes) -> list[F]:
+        return self.flp.field.decode_vec(encoded)
+
+    def proofs_share_len(self) -> int:
+        """Number of field elements in an Aggregator's proofs share."""
+        return self.flp_norm_equality.PROOF_LEN * self.PROOFS_NORM_EQUALITY + \
+            self.flp.PROOF_LEN * self.PROOFS
+
+    def verifiers_len(self) -> int:
+        """Number of field elements in a verifier (share)."""
+        return self.flp_norm_equality.VERIFIER_LEN * \
+            self.PROOFS_NORM_EQUALITY + self.flp.VERIFIER_LEN * self.PROOFS
 
 
 class Pine128(Pine[Field128, XofTurboShake128]):
